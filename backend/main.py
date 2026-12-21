@@ -1,14 +1,18 @@
 import os
 from datetime import datetime
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 from google import genai
 
-load_dotenv()
+from database import SessionLocal, Approval, AuditLog, init_db
 
-app = FastAPI(title="AI OS Backend", version="0.3.0")
+load_dotenv()
+init_db()
+
+app = FastAPI(title="AI OS Backend", version="0.4.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,27 +32,42 @@ SYSTEM_PROMPT = (
     "clearly outline the proposed action for Human-in-the-Loop approval."
 )
 
-# In-memory store (next module-la PostgreSQL-ku move pannuvom)
-approvals_db = [
-    {
-        "id": 1,
-        "app": "Gmail",
-        "title": "Send Follow-up Email",
-        "description": "Draft reply to HR regarding interview schedule for Friday 10:00 AM.",
-        "status": "Pending",
-        "timestamp": datetime.now().strftime("%I:%M %p"),
-    }
-]
 
-audit_logs_db = [
-    {
-        "id": 1,
-        "action": "System Initialized",
-        "app": "AI OS Core",
-        "status": "Success",
-        "timestamp": datetime.now().strftime("%I:%M %p"),
-    }
-]
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# Seed initial data if DB is empty
+def seed_initial_data():
+    db = SessionLocal()
+    if db.query(Approval).count() == 0:
+        db.add(
+            Approval(
+                app="Gmail",
+                title="Send Follow-up Email",
+                description="Draft reply to HR regarding interview schedule for Friday 10:00 AM.",
+                status="Pending",
+                timestamp=datetime.now().strftime("%I:%M %p"),
+            )
+        )
+    if db.query(AuditLog).count() == 0:
+        db.add(
+            AuditLog(
+                action="Database Initialized (SQLite)",
+                app="AI OS Core",
+                status="Success",
+                timestamp=datetime.now().strftime("%I:%M %p"),
+            )
+        )
+    db.commit()
+    db.close()
+
+
+seed_initial_data()
 
 
 class ChatRequest(BaseModel):
@@ -57,7 +76,7 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 def root():
-    return {"message": "AI OS Backend is running!"}
+    return {"message": "AI OS Backend v0.4.0 (SQLite DB Connected)"}
 
 
 @app.get("/health")
@@ -66,7 +85,7 @@ def health_check():
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, db: Session = Depends(get_db)):
     try:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -74,83 +93,92 @@ def chat(req: ChatRequest):
         )
         reply_text = response.text
 
-        # Auto-create an Approval Card if an action is detected
         msg_lower = req.message.lower()
         created_approval = None
-        if any(k in msg_lower for k in ["email", "mail", "gmail"]):
-            created_approval = {
-                "id": len(approvals_db) + 1,
-                "app": "Gmail",
-                "title": "Send / Draft Email",
-                "description": req.message,
-                "status": "Pending",
-                "timestamp": datetime.now().strftime("%I:%M %p"),
-            }
-        elif any(k in msg_lower for k in ["meeting", "calendar", "schedule"]):
-            created_approval = {
-                "id": len(approvals_db) + 1,
-                "app": "Calendar",
-                "title": "Schedule Calendar Event",
-                "description": req.message,
-                "status": "Pending",
-                "timestamp": datetime.now().strftime("%I:%M %p"),
-            }
-        elif any(k in msg_lower for k in ["github", "pr", "issue", "repo"]):
-            created_approval = {
-                "id": len(approvals_db) + 1,
-                "app": "GitHub",
-                "title": "GitHub Workflow Action",
-                "description": req.message,
-                "status": "Pending",
-                "timestamp": datetime.now().strftime("%I:%M %p"),
-            }
+        now_str = datetime.now().strftime("%I:%M %p")
 
-        if created_approval:
-            approvals_db.insert(0, created_approval)
-            audit_logs_db.insert(
-                0,
-                {
-                    "id": len(audit_logs_db) + 1,
-                    "action": f"Proposed: {created_approval['title']}",
-                    "app": created_approval["app"],
-                    "status": "Pending Approval",
-                    "timestamp": datetime.now().strftime("%I:%M %p"),
-                },
+        if any(k in msg_lower for k in ["email", "mail", "gmail"]):
+            created_approval = Approval(
+                app="Gmail",
+                title="Send / Draft Email",
+                description=req.message,
+                status="Pending",
+                timestamp=now_str,
+            )
+        elif any(k in msg_lower for k in ["meeting", "calendar", "schedule"]):
+            created_approval = Approval(
+                app="Calendar",
+                title="Schedule Calendar Event",
+                description=req.message,
+                status="Pending",
+                timestamp=now_str,
+            )
+        elif any(k in msg_lower for k in ["github", "pr", "issue", "repo"]):
+            created_approval = Approval(
+                app="GitHub",
+                title="GitHub Workflow Action",
+                description=req.message,
+                status="Pending",
+                timestamp=now_str,
             )
 
-        return {"reply": reply_text, "approval": created_approval}
+        approval_dict = None
+        if created_approval:
+            db.add(created_approval)
+            db.add(
+                AuditLog(
+                    action=f"Proposed: {created_approval.title}",
+                    app=created_approval.app,
+                    status="Pending Approval",
+                    timestamp=now_str,
+                )
+            )
+            db.commit()
+            db.refresh(created_approval)
+            approval_dict = {
+                "id": created_approval.id,
+                "app": created_approval.app,
+                "title": created_approval.title,
+                "description": created_approval.description,
+                "status": created_approval.status,
+                "timestamp": created_approval.timestamp,
+            }
+
+        return {"reply": reply_text, "approval": approval_dict}
     except Exception as e:
         return {"reply": f"AI Error: {str(e)}", "approval": None}
 
 
 @app.get("/api/approvals")
-def get_approvals():
-    return {"approvals": approvals_db}
+def get_approvals(db: Session = Depends(get_db)):
+    items = db.query(Approval).order_by(Approval.id.desc()).all()
+    return {"approvals": items}
 
 
 @app.post("/api/approvals/{approval_id}/{decision}")
-def decide_approval(approval_id: int, decision: str):
+def decide_approval(approval_id: int, decision: str, db: Session = Depends(get_db)):
     if decision not in ["approve", "reject"]:
         raise HTTPException(status_code=400, detail="Invalid decision")
 
-    for item in approvals_db:
-        if item["id"] == approval_id:
-            item["status"] = "Approved" if decision == "approve" else "Rejected"
-            audit_logs_db.insert(
-                0,
-                {
-                    "id": len(audit_logs_db) + 1,
-                    "action": f"{item['status']}: {item['title']}",
-                    "app": item["app"],
-                    "status": item["status"],
-                    "timestamp": datetime.now().strftime("%I:%M %p"),
-                },
-            )
-            return {"approval": item}
+    item = db.query(Approval).filter(Approval.id == approval_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Approval not found")
 
-    raise HTTPException(status_code=404, detail="Approval not found")
+    item.status = "Approved" if decision == "approve" else "Rejected"
+    db.add(
+        AuditLog(
+            action=f"{item.status}: {item.title}",
+            app=item.app,
+            status=item.status,
+            timestamp=datetime.now().strftime("%I:%M %p"),
+        )
+    )
+    db.commit()
+    db.refresh(item)
+    return {"approval": item}
 
 
 @app.get("/api/audit-logs")
-def get_audit_logs():
-    return {"logs": audit_logs_db}
+def get_audit_logs(db: Session = Depends(get_db)):
+    logs = db.query(AuditLog).order_by(AuditLog.id.desc()).all()
+    return {"logs": logs}
