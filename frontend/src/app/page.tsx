@@ -24,10 +24,8 @@ import {
   Moon,
   Monitor,
   RotateCcw,
-  Copy,
-  Check,
-  Pencil,
-  X,
+  Star,
+  ExternalLink,
 } from "lucide-react";
 
 const API_BASE = "http://127.0.0.1:8000";
@@ -59,6 +57,17 @@ interface AuditLog {
   timestamp: string;
 }
 
+interface GitHubRepo {
+  id: number;
+  name: string;
+  description: string;
+  language: string;
+  stars: number;
+  open_issues: number;
+  url: string;
+  updated_at: string;
+}
+
 const DEFAULT_WELCOME: Message = {
   role: "assistant",
   text: "Welcome back, Harish! I'm AI OS — your personal agentic workspace. Ask me to draft an email, schedule a meeting, or inspect a GitHub workflow, and I'll handle it with Human-in-the-Loop approvals.",
@@ -71,18 +80,19 @@ export default function AIOSPage() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Copy & Edit Message State
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const [editingIdx, setEditingIdx] = useState<number | null>(null);
-  const [editText, setEditText] = useState<string>("");
-
-  // Settings State (persisted in localStorage)
-  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  // Settings State (hydration-safe initial state, persisted in localStorage)
+  const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
   const [systemDark, setSystemDark] = useState<boolean>(false);
+  const [prefsLoaded, setPrefsLoaded] = useState<boolean>(false);
   const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
   const [showQuickPrompts, setShowQuickPrompts] = useState<boolean>(true);
   const [syncInterval, setSyncInterval] = useState<number>(6000);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>("");
+
+  // Live GitHub Repos (Harish-80)
+  const [githubRepos, setGithubRepos] = useState<GitHubRepo[]>([]);
+  const [githubConnected, setGithubConnected] = useState<boolean>(false);
+  const [githubLoading, setGithubLoading] = useState<boolean>(false);
 
   const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -91,7 +101,6 @@ export default function AIOSPage() {
 
   const isDark = themeMode === "dark" || (themeMode === "system" && systemDark);
 
-  // Load saved preferences & track OS theme
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem("aios_theme") as ThemeMode | null;
@@ -106,8 +115,8 @@ export default function AIOSPage() {
 
       const savedSync = localStorage.getItem("aios_sync_interval");
       if (savedSync !== null) setSyncInterval(Number(savedSync));
-    } catch {
-      // Ignore storage errors
+    } finally {
+      setPrefsLoaded(true);
     }
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -117,8 +126,8 @@ export default function AIOSPage() {
     return () => mediaQuery.removeEventListener("change", handleChange);
   }, []);
 
-  // Save preferences on change
   useEffect(() => {
+    if (!prefsLoaded) return;
     try {
       localStorage.setItem("aios_theme", themeMode);
       localStorage.setItem("aios_right_panel", String(showRightPanel));
@@ -127,7 +136,7 @@ export default function AIOSPage() {
     } catch {
       // Ignore storage errors
     }
-  }, [themeMode, showRightPanel, showQuickPrompts, syncInterval]);
+  }, [prefsLoaded, themeMode, showRightPanel, showQuickPrompts, syncInterval]);
 
   const showNotice = (msg: string) => {
     setSettingsSavedMsg(msg);
@@ -135,11 +144,29 @@ export default function AIOSPage() {
   };
 
   const resetPreferences = () => {
-    setThemeMode("light");
+    setThemeMode("dark");
     setShowRightPanel(true);
     setShowQuickPrompts(true);
     setSyncInterval(6000);
     showNotice("Preferences reset to defaults.");
+  };
+
+  const fetchGitHubRepos = async () => {
+    setGithubLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/github/repos`);
+      if (res.ok) {
+        const data = await res.json();
+        setGithubConnected(Boolean(data.connected));
+        setGithubRepos(data.repos || []);
+      } else {
+        setGithubConnected(false);
+      }
+    } catch {
+      setGithubConnected(false);
+    } finally {
+      setGithubLoading(false);
+    }
   };
 
   const fetchData = async () => {
@@ -173,12 +200,13 @@ export default function AIOSPage() {
         }
       }
     } catch {
-      // Backend offline — keep default welcome message
+      // Backend offline
     }
   };
 
   useEffect(() => {
     loadChatHistory();
+    fetchGitHubRepos();
   }, []);
 
   useEffect(() => {
@@ -195,36 +223,11 @@ export default function AIOSPage() {
   const clearChat = async () => {
     try {
       await fetch(`${API_BASE}/api/chat/history`, { method: "DELETE" });
-      setEditingIdx(null);
-      setEditText("");
       setMessages([DEFAULT_WELCOME]);
       showNotice("Chat history cleared.");
     } catch (e) {
       console.error(e);
     }
-  };
-
-  const copyMessage = async (text: string, idx: number) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedIdx(idx);
-      setTimeout(() => {
-        setCopiedIdx((curr) => (curr === idx ? null : curr));
-      }, 1800);
-    } catch (e) {
-      console.error("Copy failed:", e);
-    }
-  };
-
-  const startEdit = (idx: number, text: string) => {
-    if (loading) return;
-    setEditingIdx(idx);
-    setEditText(text);
-  };
-
-  const cancelEdit = () => {
-    setEditingIdx(null);
-    setEditText("");
   };
 
   const sendMessage = async (customText?: string) => {
@@ -268,28 +271,6 @@ export default function AIOSPage() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const saveEditedMessage = async (idx: number) => {
-    const trimmed = editText.trim();
-    if (!trimmed || loading) return;
-
-    const target = messages[idx];
-    setEditingIdx(null);
-    setEditText("");
-
-    if (target?.id) {
-      try {
-        await fetch(`${API_BASE}/api/chat/from/${target.id}`, {
-          method: "DELETE",
-        });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    setMessages((prev) => prev.slice(0, idx));
-    await sendMessage(trimmed);
   };
 
   const handleDecision = async (id: number, decision: "approve" | "reject") => {
@@ -380,7 +361,10 @@ export default function AIOSPage() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    if (item.id === "integrations") fetchGitHubRepos();
+                  }}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${
                     active
                       ? isDark
@@ -501,7 +485,7 @@ export default function AIOSPage() {
             <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
               {activeTab === "assistant" && "Gemini 3.5 Flash Lite • Memory & Auto HITL"}
               {activeTab === "approvals" && "Review and authorize agent actions before execution"}
-              {activeTab === "integrations" && "Manage Gmail, Calendar & GitHub connections"}
+              {activeTab === "integrations" && "Manage Gmail, Calendar & live Harish-80 GitHub repos"}
               {activeTab === "audit" && "Persistent event history stored in SQLite"}
               {activeTab === "settings" && "Customize appearance, layout, sync engine & data"}
             </p>
@@ -521,7 +505,10 @@ export default function AIOSPage() {
               </button>
             )}
             <button
-              onClick={fetchData}
+              onClick={() => {
+                fetchData();
+                if (activeTab === "integrations") fetchGitHubRepos();
+              }}
               className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-medium shadow-sm transition ${
                 isDark
                   ? "bg-[#1A1726] hover:bg-pink-500/15 border-white/10 text-pink-200"
@@ -543,7 +530,7 @@ export default function AIOSPage() {
                   {[
                     "Send an email to HR about Friday interview",
                     "Schedule a calendar meeting tomorrow 10 AM",
-                    "Check open GitHub issues on ai-os repo",
+                    "Show my GitHub repositories",
                   ].map((prompt) => (
                     <button
                       key={prompt}
@@ -564,8 +551,6 @@ export default function AIOSPage() {
               <div className="flex-1 space-y-4 pb-6">
                 {messages.map((m, idx) => {
                   const isUser = m.role === "user";
-                  const isEditing = editingIdx === idx;
-
                   return (
                     <div
                       key={m.id ? `db-${m.id}` : `temp-${idx}`}
@@ -584,128 +569,26 @@ export default function AIOSPage() {
                       )}
 
                       <div
-                        className={`flex flex-col max-w-[80%] ${
-                          isUser ? "items-end" : "items-start"
-                        } ${isEditing ? "w-full sm:w-[75%]" : ""}`}
+                        className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                          isUser
+                            ? "bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-pink-500/20"
+                            : isDark
+                            ? "bg-[#161422]/95 border border-white/10 text-slate-200"
+                            : "bg-white/90 backdrop-blur-md border border-purple-100 text-slate-700"
+                        }`}
                       >
-                        {isEditing ? (
-                          <div
-                            className={`w-full rounded-2xl p-3 border shadow-sm space-y-2.5 ${
-                              isDark
-                                ? "bg-[#181524] border-pink-500/50"
-                                : "bg-white border-pink-300 ring-2 ring-pink-100"
-                            }`}
-                          >
-                            <textarea
-                              value={editText}
-                              onChange={(e) => setEditText(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.shiftKey) {
-                                  e.preventDefault();
-                                  saveEditedMessage(idx);
-                                } else if (e.key === "Escape") {
-                                  cancelEdit();
-                                }
-                              }}
-                              rows={3}
-                              autoFocus
-                              className={`w-full resize-none bg-transparent text-sm leading-relaxed focus:outline-none ${
-                                isDark ? "text-slate-100" : "text-slate-800"
-                              }`}
-                            />
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                onClick={cancelEdit}
-                                className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                                  isDark
-                                    ? "bg-white/5 hover:bg-white/10 border-white/10 text-slate-300"
-                                    : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600"
-                                }`}
-                              >
-                                <X className="w-3.5 h-3.5" />
-                                Cancel
-                              </button>
-                              <button
-                                onClick={() => saveEditedMessage(idx)}
-                                disabled={!editText.trim() || loading}
-                                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
-                              >
-                                <Send className="w-3 h-3" />
-                                Save &amp; Send
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <div
-                              className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                                isUser
-                                  ? "bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-pink-500/20"
-                                  : isDark
-                                  ? "bg-[#161422]/95 border border-white/10 text-slate-200"
-                                  : "bg-white/90 backdrop-blur-md border border-purple-100 text-slate-700"
-                              }`}
-                            >
-                              <p className="whitespace-pre-wrap">{m.text}</p>
-                              <p
-                                className={`text-[10px] mt-2 text-right ${
-                                  isUser
-                                    ? "text-pink-100"
-                                    : isDark
-                                    ? "text-slate-500"
-                                    : "text-slate-400"
-                                }`}
-                              >
-                                {m.time}
-                              </p>
-                            </div>
-
-                            {/* Message Action Bar: Copy & Edit */}
-                            <div className="flex items-center gap-1.5 mt-1 px-1">
-                              <button
-                                onClick={() => copyMessage(m.text, idx)}
-                                title="Copy message"
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
-                                  copiedIdx === idx
-                                    ? isDark
-                                      ? "text-emerald-300 bg-emerald-500/15"
-                                      : "text-emerald-700 bg-emerald-50"
-                                    : isDark
-                                    ? "text-slate-400 hover:text-pink-300 hover:bg-white/5"
-                                    : "text-slate-400 hover:text-purple-700 hover:bg-purple-50"
-                                }`}
-                              >
-                                {copiedIdx === idx ? (
-                                  <>
-                                    <Check className="w-3 h-3" />
-                                    Copied
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    Copy
-                                  </>
-                                )}
-                              </button>
-
-                              {isUser && (
-                                <button
-                                  onClick={() => startEdit(idx, m.text)}
-                                  disabled={loading}
-                                  title="Edit & resend message"
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition disabled:opacity-40 ${
-                                    isDark
-                                      ? "text-slate-400 hover:text-pink-300 hover:bg-white/5"
-                                      : "text-slate-400 hover:text-pink-600 hover:bg-pink-50"
-                                  }`}
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  Edit
-                                </button>
-                              )}
-                            </div>
-                          </>
-                        )}
+                        <p className="whitespace-pre-wrap">{m.text}</p>
+                        <p
+                          className={`text-[10px] mt-2 text-right ${
+                            isUser
+                              ? "text-pink-100"
+                              : isDark
+                              ? "text-slate-500"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          {m.time}
+                        </p>
                       </div>
 
                       {isUser && (
@@ -843,67 +726,150 @@ export default function AIOSPage() {
           )}
 
           {activeTab === "integrations" && (
-            <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
-              {[
-                {
-                  name: "Gmail",
-                  desc: "Read threads & propose email replies with HITL approval.",
-                  status: "Planned (OAuth)",
-                  icon: <Mail className="w-5 h-5 text-pink-500" />,
-                },
-                {
-                  name: "Google Calendar",
-                  desc: "Check free slots & draft meeting invites safely.",
-                  status: "Planned (OAuth)",
-                  icon: <Calendar className="w-5 h-5 text-fuchsia-500" />,
-                },
-                {
-                  name: "GitHub",
-                  desc: "Fetch Harish-80 repos, open issues & PR summaries.",
-                  status: "Next Module",
-                  icon: <GitBranch className="w-5 h-5 text-purple-500" />,
-                },
-              ].map((intg) => (
-                <div
-                  key={intg.name}
-                  className={`p-5 rounded-2xl backdrop-blur-md border shadow-sm transition flex flex-col justify-between gap-4 ${
-                    isDark
-                      ? "bg-[#161422]/90 border-white/10 hover:border-pink-500/40"
-                      : "bg-white/85 border-purple-100 hover:border-pink-300"
-                  }`}
-                >
-                  <div>
-                    <div
-                      className={`w-10 h-10 rounded-xl border flex items-center justify-center mb-4 ${
-                        isDark
-                          ? "bg-white/5 border-white/10"
-                          : "bg-gradient-to-br from-pink-50 to-purple-50 border-purple-100"
-                      }`}
-                    >
-                      {intg.icon}
-                    </div>
-                    <h3 className={`font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
-                      {intg.name}
-                    </h3>
-                    <p
-                      className={`text-xs mt-1.5 leading-relaxed ${
-                        isDark ? "text-slate-400" : "text-slate-600"
-                      }`}
-                    >
-                      {intg.desc}
-                    </p>
-                  </div>
-                  <span
-                    className={`inline-flex w-fit text-[11px] font-medium px-2.5 py-1 rounded-full border ${
+            <div className="max-w-5xl mx-auto space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {[
+                  {
+                    name: "Gmail",
+                    desc: "Read threads & propose email replies with HITL approval.",
+                    status: "Planned (OAuth)",
+                    icon: <Mail className="w-5 h-5 text-pink-500" />,
+                  },
+                  {
+                    name: "Google Calendar",
+                    desc: "Check free slots & draft meeting invites safely.",
+                    status: "Planned (OAuth)",
+                    icon: <Calendar className="w-5 h-5 text-fuchsia-500" />,
+                  },
+                  {
+                    name: "GitHub (Harish-80)",
+                    desc: "Live public repos, stars & open issue counts via httpx.",
+                    status: githubConnected ? "Connected" : "Offline",
+                    icon: <GitBranch className="w-5 h-5 text-purple-500" />,
+                  },
+                ].map((intg) => (
+                  <div
+                    key={intg.name}
+                    className={`p-5 rounded-2xl backdrop-blur-md border shadow-sm transition flex flex-col justify-between gap-4 ${
                       isDark
-                        ? "bg-purple-500/15 border-purple-500/30 text-purple-300"
-                        : "bg-purple-50 border-purple-200 text-purple-700"
+                        ? "bg-[#161422]/90 border-white/10 hover:border-pink-500/40"
+                        : "bg-white/85 border-purple-100 hover:border-pink-300"
                     }`}
                   >
-                    {intg.status}
-                  </span>
+                    <div>
+                      <div
+                        className={`w-10 h-10 rounded-xl border flex items-center justify-center mb-4 ${
+                          isDark
+                            ? "bg-white/5 border-white/10"
+                            : "bg-gradient-to-br from-pink-50 to-purple-50 border-purple-100"
+                        }`}
+                      >
+                        {intg.icon}
+                      </div>
+                      <h3 className={`font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                        {intg.name}
+                      </h3>
+                      <p
+                        className={`text-xs mt-1.5 leading-relaxed ${
+                          isDark ? "text-slate-400" : "text-slate-600"
+                        }`}
+                      >
+                        {intg.desc}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex w-fit text-[11px] font-medium px-2.5 py-1 rounded-full border ${
+                        intg.status === "Connected"
+                          ? isDark
+                            ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                            : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                          : isDark
+                          ? "bg-purple-500/15 border-purple-500/30 text-purple-300"
+                          : "bg-purple-50 border-purple-200 text-purple-700"
+                      }`}
+                    >
+                      {intg.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Live GitHub Repositories Section */}
+              <div
+                className={`p-5 rounded-2xl border shadow-sm space-y-4 ${
+                  isDark ? "bg-[#161422]/90 border-white/10" : "bg-white/85 border-purple-100"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Harish-80 Repositories ({githubRepos.length})
+                    </h3>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Sorted by most recently updated on GitHub
+                    </p>
+                  </div>
+                  <button
+                    onClick={fetchGitHubRepos}
+                    disabled={githubLoading}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition disabled:opacity-50 ${
+                      isDark
+                        ? "bg-[#1E1B2E] hover:bg-pink-500/15 border-white/10 text-pink-200"
+                        : "bg-purple-50 hover:bg-pink-50 border-purple-200 text-purple-700"
+                    }`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${githubLoading ? "animate-spin" : ""}`} />
+                    {githubLoading ? "Loading..." : "Refresh Repos"}
+                  </button>
                 </div>
-              ))}
+
+                {githubRepos.length === 0 ? (
+                  <p className={`text-xs py-4 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    {githubLoading
+                      ? "Fetching repositories from GitHub..."
+                      : "No repositories loaded yet. Make sure backend is online and click Refresh Repos."}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {githubRepos.map((repo) => (
+                      <a
+                        key={repo.id}
+                        href={repo.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`p-4 rounded-xl border transition flex flex-col justify-between gap-3 ${
+                          isDark
+                            ? "bg-[#12101A]/90 border-white/10 hover:border-pink-500/40"
+                            : "bg-white border-purple-100 hover:border-pink-300"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-sm font-semibold truncate ${isDark ? "text-white" : "text-slate-900"}`}>
+                              {repo.name}
+                            </span>
+                            <ExternalLink className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                          </div>
+                          <p className={`text-xs mt-1 line-clamp-2 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                            {repo.description}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span className="flex items-center gap-3">
+                            <span>{repo.language}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Star className="w-3 h-3 text-amber-400" />
+                              {repo.stars}
+                            </span>
+                            <span>{repo.open_issues} issues</span>
+                          </span>
+                          <span className="font-mono">{repo.updated_at}</span>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

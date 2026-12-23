@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session
 from google import genai
 
 from database import SessionLocal, Approval, AuditLog, ChatMessage, init_db
+from github_service import fetch_github_repos, fetch_repo_issues
 
 load_dotenv()
 init_db()
 
-app = FastAPI(title="AI OS Backend", version="0.5.0")
+app = FastAPI(title="AI OS Backend", version="0.6.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,7 +31,8 @@ SYSTEM_PROMPT = (
     "Be concise, helpful, and structured. Avoid excessive markdown asterisks. "
     "You help manage Gmail, Google Calendar, and GitHub workflows. "
     "Remember the conversation history provided below when answering. "
-    "If the user asks to send an email, schedule a meeting, or modify a repo, "
+    "If live GitHub data is provided below, use it to answer Harish accurately. "
+    "If the user asks to send an email, schedule a meeting, or create/modify something on GitHub, "
     "clearly outline the proposed action and tell Harish he can reply 'yes' or 'no' "
     "in chat, or click Approve/Reject in the Pending Approvals panel."
 )
@@ -80,14 +82,35 @@ def has_keyword(text: str, keywords: list[str]) -> bool:
     return any(re.search(rf"\b{re.escape(k)}\b", text) for k in keywords)
 
 
+def detect_hitl_action(user_msg: str):
+    lower = user_msg.lower()
+    if has_keyword(lower, ["send email", "send an email", "draft email", "draft an email", "mail to", "email to"]):
+        return ("Gmail", "Send / Draft Email", user_msg)
+    if has_keyword(lower, ["schedule", "book a meeting", "set up a meeting", "calendar invite", "calendar meeting"]):
+        return ("Calendar", "Schedule Calendar Event", user_msg)
+    if has_keyword(lower, ["create issue", "open issue", "create pr", "open pr", "merge pr", "delete repo", "push to github"]):
+        return ("GitHub", "GitHub Workflow Action", user_msg)
+    return None
+
+
 @app.get("/")
 def root():
-    return {"message": "AI OS Backend v0.5.0 (SQLite + Chat Memory Connected)"}
+    return {"message": "AI OS Backend v0.6.0 (SQLite + Memory + Live GitHub)"}
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "0.5.0"}
+    return {"status": "ok", "version": "0.6.0"}
+
+
+@app.get("/api/github/repos")
+def get_github_repos():
+    return fetch_github_repos(limit=12)
+
+
+@app.get("/api/github/issues/{repo_name}")
+def get_github_issues(repo_name: str):
+    return fetch_repo_issues(repo_name=repo_name)
 
 
 @app.get("/api/chat/history")
@@ -174,6 +197,17 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
         db.refresh(latest_pending)
         return {"reply": reply_text, "approval": latest_pending}
 
+    # Inject live GitHub repos context if user asks about repos/GitHub
+    github_context = ""
+    if has_keyword(user_msg.lower(), ["github", "repo", "repos", "repositories", "issues"]):
+        gh = fetch_github_repos(limit=8)
+        if gh.get("connected") and gh.get("repos"):
+            repo_lines = "\n".join(
+                f"- {r['name']} ({r['language']}, {r['stars']} stars, {r['open_issues']} open issues): {r['description']}"
+                for r in gh["repos"]
+            )
+            github_context = f"\n\nLive GitHub Repositories for {gh['username']}:\n{repo_lines}"
+
     recent_msgs = (
         db.query(ChatMessage).order_by(ChatMessage.id.desc()).limit(10).all()
     )
@@ -187,45 +221,26 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
     try:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
-            contents=f"{SYSTEM_PROMPT}\n\nConversation History:\n{history_text}\n\nAI OS:",
+            contents=f"{SYSTEM_PROMPT}{github_context}\n\nConversation History:\n{history_text}\n\nAI OS:",
         )
         reply_text = response.text or "No response generated."
 
-        msg_lower = user_msg.lower()
-        created_approval = None
-
-        if has_keyword(msg_lower, ["email", "mail", "gmail"]):
-            created_approval = Approval(
-                app="Gmail",
-                title="Send / Draft Email",
-                description=user_msg,
-                status="Pending",
-                timestamp=now_str,
-            )
-        elif has_keyword(msg_lower, ["meeting", "calendar", "schedule"]):
-            created_approval = Approval(
-                app="Calendar",
-                title="Schedule Calendar Event",
-                description=user_msg,
-                status="Pending",
-                timestamp=now_str,
-            )
-        elif has_keyword(msg_lower, ["github", "pr", "pull request", "issue", "issues", "repo"]):
-            created_approval = Approval(
-                app="GitHub",
-                title="GitHub Workflow Action",
-                description=user_msg,
-                status="Pending",
-                timestamp=now_str,
-            )
-
+        hitl = detect_hitl_action(user_msg)
         approval_dict = None
-        if created_approval:
+        if hitl:
+            app_name, title, desc = hitl
+            created_approval = Approval(
+                app=app_name,
+                title=title,
+                description=desc,
+                status="Pending",
+                timestamp=now_str,
+            )
             db.add(created_approval)
             db.add(
                 AuditLog(
-                    action=f"Proposed: {created_approval.title}",
-                    app=created_approval.app,
+                    action=f"Proposed: {title}",
+                    app=app_name,
                     status="Pending Approval",
                     timestamp=now_str,
                 )
