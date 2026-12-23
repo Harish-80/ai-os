@@ -29,5 +29,13 @@ class AuditLog(Base):
     timestamp = Column(String)
 
 
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    role = Column(String, nullable=False)
+    text = Column(String, nullable=False)
+    time = Column(String, nullable=False)
+
 def init_db():
     Base.metadata.create_all(bind=engine)

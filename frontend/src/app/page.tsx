@@ -18,13 +18,25 @@ import {
   User,
   Zap,
   RefreshCw,
+  Trash2,
+  Settings,
+  Sun,
+  Moon,
+  Monitor,
+  RotateCcw,
+  Copy,
+  Check,
+  Pencil,
+  X,
 } from "lucide-react";
 
 const API_BASE = "http://127.0.0.1:8000";
 
-type Tab = "assistant" | "approvals" | "integrations" | "audit";
+type Tab = "assistant" | "approvals" | "integrations" | "audit" | "settings";
+type ThemeMode = "light" | "dark" | "system";
 
 interface Message {
+  id?: number;
   role: "user" | "assistant";
   text: string;
   time: string;
@@ -47,23 +59,88 @@ interface AuditLog {
   timestamp: string;
 }
 
+const DEFAULT_WELCOME: Message = {
+  role: "assistant",
+  text: "Welcome back, Harish! I'm AI OS — your personal agentic workspace. Ask me to draft an email, schedule a meeting, or inspect a GitHub workflow, and I'll handle it with Human-in-the-Loop approvals.",
+  time: "Now",
+};
+
 export default function AIOSPage() {
   const [activeTab, setActiveTab] = useState<Tab>("assistant");
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: "assistant",
-      text: "Vanakkam Harish! I'm AI OS — your personal agentic workspace. Ask me to draft an email, schedule a meeting, or inspect a GitHub workflow, and I'll handle it with Human-in-the-Loop approvals.",
-      time: "Now",
-    },
-  ]);
+  // Copy & Edit Message State
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [editText, setEditText] = useState<string>("");
 
+  // Settings State (persisted in localStorage)
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  const [systemDark, setSystemDark] = useState<boolean>(false);
+  const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
+  const [showQuickPrompts, setShowQuickPrompts] = useState<boolean>(true);
+  const [syncInterval, setSyncInterval] = useState<number>(6000);
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>("");
+
+  const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const isDark = themeMode === "dark" || (themeMode === "system" && systemDark);
+
+  // Load saved preferences & track OS theme
+  useEffect(() => {
+    try {
+      const savedTheme = localStorage.getItem("aios_theme") as ThemeMode | null;
+      if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {
+        setThemeMode(savedTheme);
+      }
+      const savedPanel = localStorage.getItem("aios_right_panel");
+      if (savedPanel !== null) setShowRightPanel(savedPanel === "true");
+
+      const savedPrompts = localStorage.getItem("aios_quick_prompts");
+      if (savedPrompts !== null) setShowQuickPrompts(savedPrompts === "true");
+
+      const savedSync = localStorage.getItem("aios_sync_interval");
+      if (savedSync !== null) setSyncInterval(Number(savedSync));
+    } catch {
+      // Ignore storage errors
+    }
+
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    setSystemDark(mediaQuery.matches);
+    const handleChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mediaQuery.addEventListener("change", handleChange);
+    return () => mediaQuery.removeEventListener("change", handleChange);
+  }, []);
+
+  // Save preferences on change
+  useEffect(() => {
+    try {
+      localStorage.setItem("aios_theme", themeMode);
+      localStorage.setItem("aios_right_panel", String(showRightPanel));
+      localStorage.setItem("aios_quick_prompts", String(showQuickPrompts));
+      localStorage.setItem("aios_sync_interval", String(syncInterval));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [themeMode, showRightPanel, showQuickPrompts, syncInterval]);
+
+  const showNotice = (msg: string) => {
+    setSettingsSavedMsg(msg);
+    setTimeout(() => setSettingsSavedMsg(""), 2500);
+  };
+
+  const resetPreferences = () => {
+    setThemeMode("light");
+    setShowRightPanel(true);
+    setShowQuickPrompts(true);
+    setSyncInterval(6000);
+    showNotice("Preferences reset to defaults.");
+  };
 
   const fetchData = async () => {
     try {
@@ -86,15 +163,69 @@ export default function AIOSPage() {
     }
   };
 
+  const loadChatHistory = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/chat/history`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.messages && data.messages.length > 0) {
+          setMessages(data.messages);
+        }
+      }
+    } catch {
+      // Backend offline — keep default welcome message
+    }
+  };
+
+  useEffect(() => {
+    loadChatHistory();
+  }, []);
+
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 6000);
+    if (syncInterval <= 0) return;
+    const interval = setInterval(fetchData, syncInterval);
     return () => clearInterval(interval);
-  }, []);
+  }, [syncInterval]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
+
+  const clearChat = async () => {
+    try {
+      await fetch(`${API_BASE}/api/chat/history`, { method: "DELETE" });
+      setEditingIdx(null);
+      setEditText("");
+      setMessages([DEFAULT_WELCOME]);
+      showNotice("Chat history cleared.");
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const copyMessage = async (text: string, idx: number) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => {
+        setCopiedIdx((curr) => (curr === idx ? null : curr));
+      }, 1800);
+    } catch (e) {
+      console.error("Copy failed:", e);
+    }
+  };
+
+  const startEdit = (idx: number, text: string) => {
+    if (loading) return;
+    setEditingIdx(idx);
+    setEditText(text);
+  };
+
+  const cancelEdit = () => {
+    setEditingIdx(null);
+    setEditText("");
+  };
 
   const sendMessage = async (customText?: string) => {
     const text = (customText ?? input).trim();
@@ -120,7 +251,11 @@ export default function AIOSPage() {
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
       ]);
-      await fetchData();
+      if (res.ok) {
+        await Promise.all([loadChatHistory(), fetchData()]);
+      } else {
+        await fetchData();
+      }
     } catch {
       setMessages((prev) => [
         ...prev,
@@ -133,6 +268,28 @@ export default function AIOSPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const saveEditedMessage = async (idx: number) => {
+    const trimmed = editText.trim();
+    if (!trimmed || loading) return;
+
+    const target = messages[idx];
+    setEditingIdx(null);
+    setEditText("");
+
+    if (target?.id) {
+      try {
+        await fetch(`${API_BASE}/api/chat/from/${target.id}`, {
+          method: "DELETE",
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    setMessages((prev) => prev.slice(0, idx));
+    await sendMessage(trimmed);
   };
 
   const handleDecision = async (id: number, decision: "approve" | "reject") => {
@@ -158,35 +315,62 @@ export default function AIOSPage() {
     },
     { id: "integrations", label: "Integrations", icon: <Plug className="w-4 h-4" /> },
     { id: "audit", label: "Audit Log", icon: <ScrollText className="w-4 h-4" /> },
+    { id: "settings", label: "Settings", icon: <Settings className="w-4 h-4" /> },
   ];
 
   const getAppIcon = (app: string) => {
     const lower = app.toLowerCase();
-    if (lower.includes("mail")) return <Mail className="w-4 h-4 text-pink-600" />;
-    if (lower.includes("calendar")) return <Calendar className="w-4 h-4 text-fuchsia-600" />;
-    if (lower.includes("github")) return <GitBranch className="w-4 h-4 text-purple-600" />;
+    if (lower.includes("mail")) return <Mail className="w-4 h-4 text-pink-500" />;
+    if (lower.includes("calendar")) return <Calendar className="w-4 h-4 text-fuchsia-500" />;
+    if (lower.includes("github")) return <GitBranch className="w-4 h-4 text-purple-500" />;
     return <Activity className="w-4 h-4 text-pink-500" />;
   };
 
   return (
-    <div className="min-h-screen bg-[#FDFBFF] text-slate-800 flex overflow-hidden relative font-sans">
-      {/* Soft Pinkish-Purple Ambient Glows */}
+    <div
+      className={`min-h-screen flex overflow-hidden relative font-sans transition-colors duration-300 ${
+        isDark ? "bg-[#0B0A10] text-slate-100" : "bg-[#FDFBFF] text-slate-800"
+      }`}
+    >
+      {/* Ambient Glows */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-32 -left-32 w-[480px] h-[480px] rounded-full bg-pink-200/45 blur-[110px]" />
-        <div className="absolute top-1/3 -right-32 w-[480px] h-[480px] rounded-full bg-purple-200/45 blur-[120px]" />
-        <div className="absolute -bottom-32 left-1/3 w-[420px] h-[420px] rounded-full bg-fuchsia-200/35 blur-[110px]" />
+        <div
+          className={`absolute -top-32 -left-32 w-[480px] h-[480px] rounded-full blur-[110px] ${
+            isDark ? "bg-pink-600/15" : "bg-pink-200/45"
+          }`}
+        />
+        <div
+          className={`absolute top-1/3 -right-32 w-[480px] h-[480px] rounded-full blur-[120px] ${
+            isDark ? "bg-purple-600/15" : "bg-purple-200/45"
+          }`}
+        />
+        <div
+          className={`absolute -bottom-32 left-1/3 w-[420px] h-[420px] rounded-full blur-[110px] ${
+            isDark ? "bg-fuchsia-600/10" : "bg-fuchsia-200/35"
+          }`}
+        />
       </div>
 
       {/* Left Sidebar */}
-      <aside className="relative z-10 w-64 shrink-0 border-r border-purple-100 bg-white/75 backdrop-blur-xl flex flex-col justify-between p-4 shadow-sm shadow-purple-100/50">
+      <aside
+        className={`relative z-10 w-64 shrink-0 border-r backdrop-blur-xl flex flex-col justify-between p-4 transition-colors ${
+          isDark
+            ? "border-white/10 bg-[#12101A]/85 shadow-none"
+            : "border-purple-100 bg-white/75 shadow-sm shadow-purple-100/50"
+        }`}
+      >
         <div>
           <div className="flex items-center gap-3 px-2 py-3 mb-6">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 flex items-center justify-center shadow-lg shadow-pink-500/25">
               <Zap className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="font-bold text-base tracking-tight text-slate-900">AI OS</h1>
-              <p className="text-[11px] text-purple-600/80 font-medium">Personal Command Center</p>
+              <h1 className={`font-bold text-base tracking-tight ${isDark ? "text-white" : "text-slate-900"}`}>
+                AI OS
+              </h1>
+              <p className={`text-[11px] font-medium ${isDark ? "text-pink-300/80" : "text-purple-600/80"}`}>
+                Personal Command Center
+              </p>
             </div>
           </div>
 
@@ -199,16 +383,28 @@ export default function AIOSPage() {
                   onClick={() => setActiveTab(item.id)}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${
                     active
-                      ? "bg-gradient-to-r from-pink-500/15 via-fuchsia-500/10 to-purple-500/15 text-purple-900 border border-pink-300/70 shadow-sm shadow-pink-100"
+                      ? isDark
+                        ? "bg-gradient-to-r from-pink-500/20 via-fuchsia-500/15 to-purple-500/20 text-white border border-pink-500/40"
+                        : "bg-gradient-to-r from-pink-500/15 via-fuchsia-500/10 to-purple-500/15 text-purple-900 border border-pink-300/70 shadow-sm shadow-pink-100"
+                      : isDark
+                      ? "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
                       : "text-slate-600 hover:text-purple-800 hover:bg-purple-50/70 border border-transparent"
                   }`}
                 >
                   <span className="flex items-center gap-3">
-                    <span className={active ? "text-pink-600" : "text-slate-400"}>{item.icon}</span>
+                    <span className={active ? "text-pink-500" : isDark ? "text-slate-500" : "text-slate-400"}>
+                      {item.icon}
+                    </span>
                     {item.label}
                   </span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-pink-100 text-pink-700 border border-pink-200">
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded-full border ${
+                        isDark
+                          ? "bg-pink-500/20 text-pink-300 border-pink-500/30"
+                          : "bg-pink-100 text-pink-700 border-pink-200"
+                      }`}
+                    >
                       {item.badge}
                     </span>
                   )}
@@ -218,116 +414,326 @@ export default function AIOSPage() {
           </nav>
         </div>
 
-        {/* Backend Status Footer */}
-        <div className="p-3.5 rounded-xl bg-white/80 border border-purple-100 shadow-sm space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-600">Backend Engine</span>
-            <span
-              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                backendOnline
-                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                  : "bg-rose-50 text-rose-700 border border-rose-200"
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  backendOnline ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+        {/* Footer: Quick Theme Toggle + Backend Status */}
+        <div className="space-y-2.5">
+          <div
+            className={`flex items-center justify-between p-1 rounded-xl border ${
+              isDark ? "bg-[#181524] border-white/10" : "bg-purple-50/60 border-purple-100"
+            }`}
+          >
+            {(
+              [
+                { id: "light", icon: <Sun className="w-3.5 h-3.5" />, label: "Light" },
+                { id: "dark", icon: <Moon className="w-3.5 h-3.5" />, label: "Dark" },
+                { id: "system", icon: <Monitor className="w-3.5 h-3.5" />, label: "Auto" },
+              ] as { id: ThemeMode; icon: React.ReactNode; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => setThemeMode(opt.id)}
+                className={`flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                  themeMode === opt.id
+                    ? isDark
+                      ? "bg-pink-500/25 text-pink-200 border border-pink-500/40"
+                      : "bg-white text-purple-800 shadow-sm border border-purple-100"
+                    : isDark
+                    ? "text-slate-400 hover:text-slate-200"
+                    : "text-slate-500 hover:text-purple-700"
                 }`}
-              />
-              {backendOnline ? "Online" : "Offline"}
-            </span>
+              >
+                {opt.icon}
+                {opt.label}
+              </button>
+            ))}
           </div>
-          <p className="text-[11px] text-slate-400 font-mono truncate">SQLite • ai_os.db</p>
+
+          <div
+            className={`p-3.5 rounded-xl border shadow-sm space-y-1.5 ${
+              isDark ? "bg-[#161422] border-white/10" : "bg-white/80 border-purple-100"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className={`text-xs font-medium ${isDark ? "text-slate-300" : "text-slate-600"}`}>
+                Backend Engine
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                  backendOnline
+                    ? isDark
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                      : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : isDark
+                    ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                    : "bg-rose-50 text-rose-700 border-rose-200"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    backendOnline ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+                  }`}
+                />
+                {backendOnline ? "Online" : "Offline"}
+              </span>
+            </div>
+            <p className={`text-[11px] font-mono truncate ${isDark ? "text-slate-500" : "text-slate-400"}`}>
+              SQLite • ai_os.db
+            </p>
+          </div>
         </div>
       </aside>
 
       {/* Center Workspace */}
       <main className="relative z-10 flex-1 flex flex-col h-screen overflow-hidden">
         {/* Top Header */}
-        <header className="h-16 px-6 border-b border-purple-100 bg-white/70 backdrop-blur-md flex items-center justify-between shrink-0">
+        <header
+          className={`h-16 px-6 border-b backdrop-blur-md flex items-center justify-between shrink-0 ${
+            isDark ? "border-white/10 bg-[#12101A]/75" : "border-purple-100 bg-white/70"
+          }`}
+        >
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className={`text-base font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
               {activeTab === "assistant" && "AI OS Assistant"}
               {activeTab === "approvals" && "Human-in-the-Loop Approvals"}
               {activeTab === "integrations" && "Connected Integrations"}
               {activeTab === "audit" && "Security & Audit Log"}
+              {activeTab === "settings" && "Workspace Settings"}
             </h2>
-            <p className="text-xs text-slate-500">
-              {activeTab === "assistant" && "Gemini 3.5 Flash Lite • Auto HITL Detection"}
+            <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+              {activeTab === "assistant" && "Gemini 3.5 Flash Lite • Memory & Auto HITL"}
               {activeTab === "approvals" && "Review and authorize agent actions before execution"}
               {activeTab === "integrations" && "Manage Gmail, Calendar & GitHub connections"}
               {activeTab === "audit" && "Persistent event history stored in SQLite"}
+              {activeTab === "settings" && "Customize appearance, layout, sync engine & data"}
             </p>
           </div>
-          <button
-            onClick={fetchData}
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white hover:bg-pink-50 border border-purple-200 text-xs font-medium text-purple-700 shadow-sm transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Sync
-          </button>
+          <div className="flex items-center gap-2">
+            {activeTab === "assistant" && (
+              <button
+                onClick={clearChat}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium shadow-sm transition ${
+                  isDark
+                    ? "bg-[#1A1726] hover:bg-rose-500/15 border-white/10 text-rose-300"
+                    : "bg-white hover:bg-rose-50 border-purple-200 hover:border-rose-200 text-rose-600"
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear
+              </button>
+            )}
+            <button
+              onClick={fetchData}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-medium shadow-sm transition ${
+                isDark
+                  ? "bg-[#1A1726] hover:bg-pink-500/15 border-white/10 text-pink-200"
+                  : "bg-white hover:bg-pink-50 border-purple-200 text-purple-700"
+              }`}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sync
+            </button>
+          </div>
         </header>
 
         {/* Tab Views */}
         <div className="flex-1 overflow-y-auto p-6">
           {activeTab === "assistant" && (
             <div className="max-w-3xl mx-auto flex flex-col h-full">
-              {/* Quick Prompts */}
-              <div className="flex flex-wrap gap-2 mb-5">
-                {[
-                  "Send an email to HR about Friday interview",
-                  "Schedule a calendar meeting tomorrow 10 AM",
-                  "Check open GitHub issues on ai-os repo",
-                ].map((prompt) => (
-                  <button
-                    key={prompt}
-                    onClick={() => sendMessage(prompt)}
-                    className="text-xs font-medium px-3.5 py-1.5 rounded-full bg-white/90 hover:bg-gradient-to-r hover:from-pink-50 hover:to-purple-50 border border-purple-200/80 hover:border-pink-300 text-purple-800 shadow-sm transition"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+              {showQuickPrompts && (
+                <div className="flex flex-wrap gap-2 mb-5">
+                  {[
+                    "Send an email to HR about Friday interview",
+                    "Schedule a calendar meeting tomorrow 10 AM",
+                    "Check open GitHub issues on ai-os repo",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      onClick={() => sendMessage(prompt)}
+                      className={`text-xs font-medium px-3.5 py-1.5 rounded-full border shadow-sm transition ${
+                        isDark
+                          ? "bg-[#181524] hover:bg-pink-500/15 border-white/10 hover:border-pink-500/40 text-slate-200"
+                          : "bg-white/90 hover:bg-gradient-to-r hover:from-pink-50 hover:to-purple-50 border-purple-200/80 hover:border-pink-300 text-purple-800"
+                      }`}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* Messages */}
               <div className="flex-1 space-y-4 pb-6">
-                {messages.map((m, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex gap-3 ${m.role === "user" ? "justify-end" : "justify-start"}`}
-                  >
-                    {m.role === "assistant" && (
-                      <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-pink-100 to-purple-100 border border-pink-200 flex items-center justify-center shrink-0 mt-1 shadow-sm">
-                        <Bot className="w-4 h-4 text-purple-700" />
-                      </div>
-                    )}
+                {messages.map((m, idx) => {
+                  const isUser = m.role === "user";
+                  const isEditing = editingIdx === idx;
+
+                  return (
                     <div
-                      className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                        m.role === "user"
-                          ? "bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-pink-200"
-                          : "bg-white/90 backdrop-blur-md border border-purple-100 text-slate-700"
-                      }`}
+                      key={m.id ? `db-${m.id}` : `temp-${idx}`}
+                      className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
                     >
-                      <p className="whitespace-pre-wrap">{m.text}</p>
-                      <p
-                        className={`text-[10px] mt-2 text-right ${
-                          m.role === "user" ? "text-pink-100" : "text-slate-400"
-                        }`}
+                      {!isUser && (
+                        <div
+                          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-1 shadow-sm ${
+                            isDark
+                              ? "bg-pink-500/15 border-pink-500/30"
+                              : "bg-gradient-to-br from-pink-100 to-purple-100 border-pink-200"
+                          }`}
+                        >
+                          <Bot className={`w-4 h-4 ${isDark ? "text-pink-300" : "text-purple-700"}`} />
+                        </div>
+                      )}
+
+                      <div
+                        className={`flex flex-col max-w-[80%] ${
+                          isUser ? "items-end" : "items-start"
+                        } ${isEditing ? "w-full sm:w-[75%]" : ""}`}
                       >
-                        {m.time}
-                      </p>
-                    </div>
-                    {m.role === "user" && (
-                      <div className="w-8 h-8 rounded-xl bg-purple-100 border border-purple-200 flex items-center justify-center shrink-0 mt-1">
-                        <User className="w-4 h-4 text-purple-700" />
+                        {isEditing ? (
+                          <div
+                            className={`w-full rounded-2xl p-3 border shadow-sm space-y-2.5 ${
+                              isDark
+                                ? "bg-[#181524] border-pink-500/50"
+                                : "bg-white border-pink-300 ring-2 ring-pink-100"
+                            }`}
+                          >
+                            <textarea
+                              value={editText}
+                              onChange={(e) => setEditText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !e.shiftKey) {
+                                  e.preventDefault();
+                                  saveEditedMessage(idx);
+                                } else if (e.key === "Escape") {
+                                  cancelEdit();
+                                }
+                              }}
+                              rows={3}
+                              autoFocus
+                              className={`w-full resize-none bg-transparent text-sm leading-relaxed focus:outline-none ${
+                                isDark ? "text-slate-100" : "text-slate-800"
+                              }`}
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                onClick={cancelEdit}
+                                className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                                  isDark
+                                    ? "bg-white/5 hover:bg-white/10 border-white/10 text-slate-300"
+                                    : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600"
+                                }`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                Cancel
+                              </button>
+                              <button
+                                onClick={() => saveEditedMessage(idx)}
+                                disabled={!editText.trim() || loading}
+                                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
+                              >
+                                <Send className="w-3 h-3" />
+                                Save &amp; Send
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                                isUser
+                                  ? "bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-pink-500/20"
+                                  : isDark
+                                  ? "bg-[#161422]/95 border border-white/10 text-slate-200"
+                                  : "bg-white/90 backdrop-blur-md border border-purple-100 text-slate-700"
+                              }`}
+                            >
+                              <p className="whitespace-pre-wrap">{m.text}</p>
+                              <p
+                                className={`text-[10px] mt-2 text-right ${
+                                  isUser
+                                    ? "text-pink-100"
+                                    : isDark
+                                    ? "text-slate-500"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                {m.time}
+                              </p>
+                            </div>
+
+                            {/* Message Action Bar: Copy & Edit */}
+                            <div className="flex items-center gap-1.5 mt-1 px-1">
+                              <button
+                                onClick={() => copyMessage(m.text, idx)}
+                                title="Copy message"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                                  copiedIdx === idx
+                                    ? isDark
+                                      ? "text-emerald-300 bg-emerald-500/15"
+                                      : "text-emerald-700 bg-emerald-50"
+                                    : isDark
+                                    ? "text-slate-400 hover:text-pink-300 hover:bg-white/5"
+                                    : "text-slate-400 hover:text-purple-700 hover:bg-purple-50"
+                                }`}
+                              >
+                                {copiedIdx === idx ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    Copy
+                                  </>
+                                )}
+                              </button>
+
+                              {isUser && (
+                                <button
+                                  onClick={() => startEdit(idx, m.text)}
+                                  disabled={loading}
+                                  title="Edit & resend message"
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition disabled:opacity-40 ${
+                                    isDark
+                                      ? "text-slate-400 hover:text-pink-300 hover:bg-white/5"
+                                      : "text-slate-400 hover:text-pink-600 hover:bg-pink-50"
+                                  }`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  Edit
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      {isUser && (
+                        <div
+                          className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-1 ${
+                            isDark
+                              ? "bg-purple-500/20 border-purple-500/30"
+                              : "bg-purple-100 border-purple-200"
+                          }`}
+                        >
+                          <User className={`w-4 h-4 ${isDark ? "text-purple-300" : "text-purple-700"}`} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {loading && (
-                  <div className="flex gap-3 items-center text-purple-600 text-xs font-medium">
-                    <div className="w-8 h-8 rounded-xl bg-pink-50 border border-pink-200 flex items-center justify-center">
+                  <div
+                    className={`flex gap-3 items-center text-xs font-medium ${
+                      isDark ? "text-pink-300" : "text-purple-600"
+                    }`}
+                  >
+                    <div
+                      className={`w-8 h-8 rounded-xl border flex items-center justify-center ${
+                        isDark ? "bg-pink-500/15 border-pink-500/30" : "bg-pink-50 border-pink-200"
+                      }`}
+                    >
                       <Bot className="w-4 h-4 text-pink-500 animate-pulse" />
                     </div>
                     <span>Thinking...</span>
@@ -341,38 +747,70 @@ export default function AIOSPage() {
           {activeTab === "approvals" && (
             <div className="max-w-4xl mx-auto space-y-4">
               {approvals.length === 0 ? (
-                <div className="p-10 text-center rounded-2xl bg-white/80 border border-purple-100 text-slate-500 text-sm shadow-sm">
+                <div
+                  className={`p-10 text-center rounded-2xl border text-sm shadow-sm ${
+                    isDark
+                      ? "bg-[#161422] border-white/10 text-slate-400"
+                      : "bg-white/80 border-purple-100 text-slate-500"
+                  }`}
+                >
                   No approvals yet. Ask the Assistant to send an email or schedule a meeting.
                 </div>
               ) : (
                 approvals.map((item) => (
                   <div
                     key={item.id}
-                    className="p-5 rounded-2xl bg-white/85 backdrop-blur-md border border-purple-100 hover:border-pink-200 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    className={`p-5 rounded-2xl backdrop-blur-md border shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                      isDark
+                        ? "bg-[#161422]/90 border-white/10 hover:border-pink-500/40"
+                        : "bg-white/85 border-purple-100 hover:border-pink-200"
+                    }`}
                   >
                     <div className="flex items-start gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-50 to-purple-50 border border-purple-100 flex items-center justify-center shrink-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                          isDark
+                            ? "bg-white/5 border-white/10"
+                            : "bg-gradient-to-br from-pink-50 to-purple-50 border-purple-100"
+                        }`}
+                      >
                         {getAppIcon(item.app)}
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-purple-700">{item.app}</span>
-                          <span className="text-slate-300">•</span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              isDark ? "text-pink-300" : "text-purple-700"
+                            }`}
+                          >
+                            {item.app}
+                          </span>
+                          <span className={isDark ? "text-slate-600" : "text-slate-300"}>•</span>
                           <span className="text-xs text-slate-400">{item.timestamp}</span>
                           <span
                             className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
                               item.status === "Pending"
-                                ? "bg-amber-50 text-amber-700 border-amber-200"
+                                ? isDark
+                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  : "bg-amber-50 text-amber-700 border-amber-200"
                                 : item.status === "Approved"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                ? isDark
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : isDark
+                                ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
                                 : "bg-rose-50 text-rose-700 border-rose-200"
                             }`}
                           >
                             {item.status}
                           </span>
                         </div>
-                        <h3 className="font-semibold text-slate-900 mt-1">{item.title}</h3>
-                        <p className="text-sm text-slate-600 mt-1">{item.description}</p>
+                        <h3 className={`font-semibold mt-1 ${isDark ? "text-white" : "text-slate-900"}`}>
+                          {item.title}
+                        </h3>
+                        <p className={`text-sm mt-1 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                          {item.description}
+                        </p>
                       </div>
                     </div>
 
@@ -380,14 +818,18 @@ export default function AIOSPage() {
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           onClick={() => handleDecision(item.id, "approve")}
-                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition"
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition"
                         >
                           <CheckCircle2 className="w-4 h-4" />
                           Approve
                         </button>
                         <button
                           onClick={() => handleDecision(item.id, "reject")}
-                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition"
+                          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition ${
+                            isDark
+                              ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/30"
+                              : "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200"
+                          }`}
                         >
                           <XCircle className="w-4 h-4" />
                           Reject
@@ -407,33 +849,57 @@ export default function AIOSPage() {
                   name: "Gmail",
                   desc: "Read threads & propose email replies with HITL approval.",
                   status: "Planned (OAuth)",
-                  icon: <Mail className="w-5 h-5 text-pink-600" />,
+                  icon: <Mail className="w-5 h-5 text-pink-500" />,
                 },
                 {
                   name: "Google Calendar",
                   desc: "Check free slots & draft meeting invites safely.",
                   status: "Planned (OAuth)",
-                  icon: <Calendar className="w-5 h-5 text-fuchsia-600" />,
+                  icon: <Calendar className="w-5 h-5 text-fuchsia-500" />,
                 },
                 {
                   name: "GitHub",
                   desc: "Fetch Harish-80 repos, open issues & PR summaries.",
                   status: "Next Module",
-                  icon: <GitBranch className="w-5 h-5 text-purple-600" />,
+                  icon: <GitBranch className="w-5 h-5 text-purple-500" />,
                 },
               ].map((intg) => (
                 <div
                   key={intg.name}
-                  className="p-5 rounded-2xl bg-white/85 backdrop-blur-md border border-purple-100 hover:border-pink-300 shadow-sm transition flex flex-col justify-between gap-4"
+                  className={`p-5 rounded-2xl backdrop-blur-md border shadow-sm transition flex flex-col justify-between gap-4 ${
+                    isDark
+                      ? "bg-[#161422]/90 border-white/10 hover:border-pink-500/40"
+                      : "bg-white/85 border-purple-100 hover:border-pink-300"
+                  }`}
                 >
                   <div>
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-50 to-purple-50 border border-purple-100 flex items-center justify-center mb-4">
+                    <div
+                      className={`w-10 h-10 rounded-xl border flex items-center justify-center mb-4 ${
+                        isDark
+                          ? "bg-white/5 border-white/10"
+                          : "bg-gradient-to-br from-pink-50 to-purple-50 border-purple-100"
+                      }`}
+                    >
                       {intg.icon}
                     </div>
-                    <h3 className="font-semibold text-slate-900">{intg.name}</h3>
-                    <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{intg.desc}</p>
+                    <h3 className={`font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      {intg.name}
+                    </h3>
+                    <p
+                      className={`text-xs mt-1.5 leading-relaxed ${
+                        isDark ? "text-slate-400" : "text-slate-600"
+                      }`}
+                    >
+                      {intg.desc}
+                    </p>
                   </div>
-                  <span className="inline-flex w-fit text-[11px] font-medium px-2.5 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-700">
+                  <span
+                    className={`inline-flex w-fit text-[11px] font-medium px-2.5 py-1 rounded-full border ${
+                      isDark
+                        ? "bg-purple-500/15 border-purple-500/30 text-purple-300"
+                        : "bg-purple-50 border-purple-200 text-purple-700"
+                    }`}
+                  >
                     {intg.status}
                   </span>
                 </div>
@@ -442,9 +908,19 @@ export default function AIOSPage() {
           )}
 
           {activeTab === "audit" && (
-            <div className="max-w-4xl mx-auto rounded-2xl bg-white/85 border border-purple-100 shadow-sm overflow-hidden">
+            <div
+              className={`max-w-4xl mx-auto rounded-2xl border shadow-sm overflow-hidden ${
+                isDark ? "bg-[#161422]/90 border-white/10" : "bg-white/85 border-purple-100"
+              }`}
+            >
               <table className="w-full text-left text-sm">
-                <thead className="bg-purple-50/70 text-purple-800 text-xs uppercase tracking-wider border-b border-purple-100">
+                <thead
+                  className={`text-xs uppercase tracking-wider border-b ${
+                    isDark
+                      ? "bg-white/5 text-pink-200 border-white/10"
+                      : "bg-purple-50/70 text-purple-800 border-purple-100"
+                  }`}
+                >
                   <tr>
                     <th className="px-5 py-3">Action</th>
                     <th className="px-5 py-3">App</th>
@@ -452,13 +928,30 @@ export default function AIOSPage() {
                     <th className="px-5 py-3 text-right">Time</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-purple-50">
+                <tbody className={`divide-y ${isDark ? "divide-white/5" : "divide-purple-50"}`}>
                   {logs.map((log) => (
-                    <tr key={log.id} className="hover:bg-pink-50/40 transition">
-                      <td className="px-5 py-3.5 text-slate-800 font-medium">{log.action}</td>
-                      <td className="px-5 py-3.5 text-slate-600">{log.app}</td>
+                    <tr
+                      key={log.id}
+                      className={isDark ? "hover:bg-white/5 transition" : "hover:bg-pink-50/40 transition"}
+                    >
+                      <td
+                        className={`px-5 py-3.5 font-medium ${
+                          isDark ? "text-slate-200" : "text-slate-800"
+                        }`}
+                      >
+                        {log.action}
+                      </td>
+                      <td className={`px-5 py-3.5 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
+                        {log.app}
+                      </td>
                       <td className="px-5 py-3.5">
-                        <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-pink-50 text-pink-700 border border-pink-200">
+                        <span
+                          className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${
+                            isDark
+                              ? "bg-pink-500/15 text-pink-300 border-pink-500/30"
+                              : "bg-pink-50 text-pink-700 border-pink-200"
+                          }`}
+                        >
                           {log.status}
                         </span>
                       </td>
@@ -471,24 +964,307 @@ export default function AIOSPage() {
               </table>
             </div>
           )}
+
+          {activeTab === "settings" && (
+            <div className="max-w-3xl mx-auto space-y-5">
+              {settingsSavedMsg && (
+                <div
+                  className={`px-4 py-2.5 rounded-xl text-xs font-semibold border flex items-center gap-2 ${
+                    isDark
+                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {settingsSavedMsg}
+                </div>
+              )}
+
+              {/* Appearance Card */}
+              <div
+                className={`p-5 rounded-2xl border shadow-sm space-y-5 ${
+                  isDark ? "bg-[#161422]/90 border-white/10" : "bg-white/85 border-purple-100"
+                }`}
+              >
+                <h3
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    isDark ? "text-pink-300" : "text-purple-800"
+                  }`}
+                >
+                  Appearance &amp; Layout
+                </h3>
+
+                {/* Theme Selector */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Theme
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Switch between Blush Light, Matte Dark, or match your system.
+                    </p>
+                  </div>
+                  <div
+                    className={`inline-flex p-1 rounded-xl border ${
+                      isDark ? "bg-[#0F0D17] border-white/10" : "bg-purple-50/70 border-purple-100"
+                    }`}
+                  >
+                    {(
+                      [
+                        { id: "light", label: "Light", icon: <Sun className="w-3.5 h-3.5" /> },
+                        { id: "dark", label: "Dark", icon: <Moon className="w-3.5 h-3.5" /> },
+                        { id: "system", label: "System", icon: <Monitor className="w-3.5 h-3.5" /> },
+                      ] as { id: ThemeMode; label: string; icon: React.ReactNode }[]
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => {
+                          setThemeMode(t.id);
+                          showNotice(`Theme switched to ${t.label}.`);
+                        }}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          themeMode === t.id
+                            ? "bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-sm"
+                            : isDark
+                            ? "text-slate-400 hover:text-white"
+                            : "text-slate-600 hover:text-purple-800"
+                        }`}
+                      >
+                        {t.icon}
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Right Panel Toggle */}
+                <div
+                  className={`pt-4 border-t flex items-center justify-between gap-4 ${
+                    isDark ? "border-white/10" : "border-purple-100"
+                  }`}
+                >
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Live Activity Panel
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Show pending approvals and timeline sidebar on desktop screens.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setShowRightPanel((v) => !v)}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors ${
+                      showRightPanel
+                        ? "bg-gradient-to-r from-pink-500 to-purple-600"
+                        : isDark
+                        ? "bg-white/15"
+                        : "bg-slate-200"
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        showRightPanel ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Quick Prompts Toggle */}
+                <div
+                  className={`pt-4 border-t flex items-center justify-between gap-4 ${
+                    isDark ? "border-white/10" : "border-purple-100"
+                  }`}
+                >
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Quick Prompt Chips
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Display one-click starter actions above the chat conversation.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setShowQuickPrompts((v) => !v)}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors ${
+                      showQuickPrompts
+                        ? "bg-gradient-to-r from-pink-500 to-purple-600"
+                        : isDark
+                        ? "bg-white/15"
+                        : "bg-slate-200"
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        showQuickPrompts ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Engine & Sync Card */}
+              <div
+                className={`p-5 rounded-2xl border shadow-sm space-y-5 ${
+                  isDark ? "bg-[#161422]/90 border-white/10" : "bg-white/85 border-purple-100"
+                }`}
+              >
+                <h3
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    isDark ? "text-pink-300" : "text-purple-800"
+                  }`}
+                >
+                  Engine &amp; Synchronization
+                </h3>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Auto-Sync Interval
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      How often the dashboard polls FastAPI for approvals and logs.
+                    </p>
+                  </div>
+                  <select
+                    value={syncInterval}
+                    onChange={(e) => {
+                      setSyncInterval(Number(e.target.value));
+                      showNotice("Sync interval updated.");
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${
+                      isDark
+                        ? "bg-[#0F0D17] border-white/15 text-slate-100"
+                        : "bg-white border-purple-200 text-slate-800"
+                    }`}
+                  >
+                    <option value={3000}>Every 3 seconds</option>
+                    <option value={6000}>Every 6 seconds (Default)</option>
+                    <option value={15000}>Every 15 seconds</option>
+                    <option value={0}>Manual sync only</option>
+                  </select>
+                </div>
+
+                <div
+                  className={`pt-4 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isDark ? "border-white/10" : "border-purple-100"
+                  }`}
+                >
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Backend Endpoint
+                    </p>
+                    <p className="text-xs font-mono text-slate-400 mt-0.5">{API_BASE}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      await fetchData();
+                      showNotice(backendOnline ? "Backend connection healthy." : "Checked backend status.");
+                    }}
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition ${
+                      isDark
+                        ? "bg-[#1E1B2E] hover:bg-pink-500/15 border-white/10 text-pink-200"
+                        : "bg-purple-50 hover:bg-pink-50 border-purple-200 text-purple-700"
+                    }`}
+                  >
+                    Test Connection
+                  </button>
+                </div>
+              </div>
+
+              {/* Workspace Data & Reset Card */}
+              <div
+                className={`p-5 rounded-2xl border shadow-sm space-y-4 ${
+                  isDark ? "bg-[#161422]/90 border-white/10" : "bg-white/85 border-purple-100"
+                }`}
+              >
+                <h3
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    isDark ? "text-rose-300" : "text-rose-600"
+                  }`}
+                >
+                  Workspace Maintenance
+                </h3>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Clear SQLite Chat History
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Removes saved chat messages without touching your Audit Log.
+                    </p>
+                  </div>
+                  <button
+                    onClick={clearChat}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition ${
+                      isDark
+                        ? "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300"
+                        : "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Chat
+                  </button>
+                </div>
+
+                <div
+                  className={`pt-4 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isDark ? "border-white/10" : "border-purple-100"
+                  }`}
+                >
+                  <div>
+                    <p className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                      Reset UI Preferences
+                    </p>
+                    <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      Restore default theme, layout toggles, and 6s sync timer.
+                    </p>
+                  </div>
+                  <button
+                    onClick={resetPreferences}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition ${
+                      isDark
+                        ? "bg-[#1E1B2E] hover:bg-white/10 border-white/10 text-slate-200"
+                        : "bg-white hover:bg-purple-50 border-purple-200 text-slate-700"
+                    }`}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Defaults
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Chat Input Bar */}
         {activeTab === "assistant" && (
-          <div className="p-4 border-t border-purple-100 bg-white/75 backdrop-blur-xl">
-            <div className="max-w-3xl mx-auto flex items-center gap-2 p-2 rounded-2xl bg-white border border-purple-200 shadow-sm focus-within:border-pink-400 focus-within:ring-2 focus-within:ring-pink-100 transition">
+          <div
+            className={`p-4 border-t backdrop-blur-xl ${
+              isDark ? "border-white/10 bg-[#12101A]/80" : "border-purple-100 bg-white/75"
+            }`}
+          >
+            <div
+              className={`max-w-3xl mx-auto flex items-center gap-2 p-2 rounded-2xl border shadow-sm focus-within:border-pink-400 transition ${
+                isDark
+                  ? "bg-[#181524] border-white/10 focus-within:ring-2 focus-within:ring-pink-500/20"
+                  : "bg-white border-purple-200 focus-within:ring-2 focus-within:ring-pink-100"
+              }`}
+            >
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && sendMessage()}
                 placeholder="Ask AI OS to draft an email, schedule a meeting, or check GitHub..."
-                className="flex-1 bg-transparent px-3 py-2 text-sm text-slate-800 placeholder-slate-400 focus:outline-none"
+                className={`flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none ${
+                  isDark ? "text-slate-100 placeholder-slate-500" : "text-slate-800 placeholder-slate-400"
+                }`}
               />
               <button
                 onClick={() => sendMessage()}
                 disabled={loading}
-                className="p-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white shadow-md shadow-pink-200 transition disabled:opacity-50"
+                className="p-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white shadow-md shadow-pink-500/25 transition disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -498,116 +1274,184 @@ export default function AIOSPage() {
       </main>
 
       {/* Right Live Activity Panel */}
-      <aside className="hidden xl:flex relative z-10 w-80 shrink-0 border-l border-purple-100/80 bg-gradient-to-b from-white/90 via-purple-50/30 to-pink-50/30 backdrop-blur-xl flex-col p-5 space-y-6 overflow-y-auto">
-        {/* Pending Approvals Card */}
-        <div className="rounded-2xl bg-white border border-purple-100 shadow-sm shadow-purple-100/50 p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-purple-900 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-pink-500" />
-              Pending Approvals
-            </h3>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                pendingCount > 0
-                  ? "bg-pink-500 text-white shadow-sm shadow-pink-200"
-                  : "bg-emerald-50 text-emerald-600 border border-emerald-200"
+      {showRightPanel && (
+        <aside
+          className={`hidden xl:flex relative z-10 w-80 shrink-0 border-l backdrop-blur-xl flex-col p-5 space-y-6 overflow-y-auto transition-colors ${
+            isDark
+              ? "border-white/10 bg-[#12101A]/85"
+              : "border-purple-100/80 bg-gradient-to-b from-white/90 via-purple-50/30 to-pink-50/30"
+          }`}
+        >
+          {/* Pending Approvals Card */}
+          <div
+            className={`rounded-2xl border p-4 shadow-sm ${
+              isDark
+                ? "bg-[#161422] border-white/10"
+                : "bg-white border-purple-100 shadow-purple-100/50"
+            }`}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3
+                className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                  isDark ? "text-pink-200" : "text-purple-900"
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-pink-500" />
+                Pending Approvals
+              </h3>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                  pendingCount > 0
+                    ? "bg-pink-500 text-white shadow-sm shadow-pink-500/30"
+                    : isDark
+                    ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                    : "bg-emerald-50 text-emerald-600 border border-emerald-200"
+                }`}
+              >
+                {pendingCount}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {approvals.filter((a) => a.status === "Pending").slice(0, 3).length === 0 ? (
+                <div
+                  className={`flex items-center gap-2.5 p-3 rounded-xl border ${
+                    isDark
+                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                      : "bg-emerald-50/50 border-emerald-100 text-emerald-700"
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <div>
+                    <p className="text-xs font-semibold">All caught up!</p>
+                    <p className={`text-[11px] ${isDark ? "text-emerald-300/70" : "text-emerald-600/80"}`}>
+                      No actions waiting
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                approvals
+                  .filter((a) => a.status === "Pending")
+                  .slice(0, 3)
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      className={`p-3 rounded-xl border space-y-2 ${
+                        isDark ? "bg-white/5 border-white/10" : "bg-purple-50/40 border-purple-100"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-pink-500 flex items-center gap-1">
+                          {getAppIcon(item.app)}
+                          {item.app}
+                        </span>
+                        <span className="text-slate-400">{item.timestamp}</span>
+                      </div>
+                      <p
+                        className={`text-xs font-medium line-clamp-2 ${
+                          isDark ? "text-slate-200" : "text-slate-800"
+                        }`}
+                      >
+                        {item.title}
+                      </p>
+                      <div className="flex gap-2 pt-0.5">
+                        <button
+                          onClick={() => handleDecision(item.id, "approve")}
+                          className="flex-1 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-semibold transition"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          onClick={() => handleDecision(item.id, "reject")}
+                          className={`flex-1 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
+                            isDark
+                              ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/30"
+                              : "bg-white hover:bg-rose-50 text-rose-600 border-rose-200"
+                          }`}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+
+          {/* Recent Activity Timeline */}
+          <div className="flex-1">
+            <div className="flex items-center justify-between mb-3 px-1">
+              <h3
+                className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                  isDark ? "text-pink-200" : "text-purple-900"
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5 text-pink-500" />
+                Recent Activity
+              </h3>
+              <button
+                onClick={() => setActiveTab("audit")}
+                className="text-[11px] font-semibold text-pink-500 hover:text-purple-400 transition"
+              >
+                View all
+              </button>
+            </div>
+
+            <div
+              className={`relative pl-4 space-y-3 before:content-[''] before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-px before:bg-gradient-to-b ${
+                isDark
+                  ? "before:from-pink-500/60 before:via-purple-500/40 before:to-transparent"
+                  : "before:from-pink-300 before:via-purple-200 before:to-transparent"
               }`}
             >
-              {pendingCount}
-            </span>
-          </div>
-
-          <div className="space-y-2.5">
-            {approvals.filter((a) => a.status === "Pending").slice(0, 3).length === 0 ? (
-              <div className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50/50 border border-emerald-100 text-emerald-700">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold">All caught up!</p>
-                  <p className="text-[11px] text-emerald-600/80">No actions waiting</p>
-                </div>
-              </div>
-            ) : (
-              approvals
-                .filter((a) => a.status === "Pending")
-                .slice(0, 3)
-                .map((item) => (
-                  <div
-                    key={item.id}
-                    className="p-3 rounded-xl bg-purple-50/40 border border-purple-100 space-y-2"
-                  >
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-pink-600 flex items-center gap-1">
-                        {getAppIcon(item.app)}
-                        {item.app}
-                      </span>
-                      <span className="text-slate-400">{item.timestamp}</span>
-                    </div>
-                    <p className="text-xs font-medium text-slate-800 line-clamp-2">{item.title}</p>
-                    <div className="flex gap-2 pt-0.5">
-                      <button
-                        onClick={() => handleDecision(item.id, "approve")}
-                        className="flex-1 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-semibold transition"
+              {logs.slice(0, 5).map((log) => {
+                const isApproved = log.action.toLowerCase().includes("approved");
+                const isRejected = log.action.toLowerCase().includes("rejected");
+                return (
+                  <div key={log.id} className="relative group">
+                    <span
+                      className={`absolute -left-4 top-3.5 w-2.5 h-2.5 rounded-full ring-4 ${
+                        isDark ? "ring-[#12101A]" : "ring-white"
+                      } ${
+                        isApproved
+                          ? "bg-emerald-400"
+                          : isRejected
+                          ? "bg-rose-400"
+                          : "bg-pink-400"
+                      }`}
+                    />
+                    <div
+                      className={`p-3 rounded-xl border shadow-sm transition ${
+                        isDark
+                          ? "bg-[#161422]/90 hover:bg-[#1C192B] border-white/10 hover:border-pink-500/40"
+                          : "bg-white/90 hover:bg-white border-purple-100/90 hover:border-pink-200 shadow-purple-100/30"
+                      }`}
+                    >
+                      <p
+                        className={`text-xs font-semibold truncate ${
+                          isDark ? "text-slate-200" : "text-slate-800"
+                        }`}
                       >
-                        Approve
-                      </button>
-                      <button
-                        onClick={() => handleDecision(item.id, "reject")}
-                        className="flex-1 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-semibold transition"
-                      >
-                        Reject
-                      </button>
+                        {log.action}
+                      </p>
+                      <div className="flex items-center justify-between text-[11px] mt-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-medium ${
+                            isDark ? "bg-purple-500/20 text-purple-300" : "bg-purple-50 text-purple-700"
+                          }`}
+                        >
+                          {log.app}
+                        </span>
+                        <span className="text-slate-400 font-mono text-[10px]">{log.timestamp}</span>
+                      </div>
                     </div>
                   </div>
-                ))
-            )}
+                );
+              })}
+            </div>
           </div>
-        </div>
-
-        {/* Recent Activity Timeline */}
-        <div className="flex-1">
-          <div className="flex items-center justify-between mb-3 px-1">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-purple-900 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-pink-500" />
-              Recent Activity
-            </h3>
-            <button
-              onClick={() => setActiveTab("audit")}
-              className="text-[11px] font-semibold text-pink-600 hover:text-purple-700 transition"
-            >
-              View all
-            </button>
-          </div>
-
-          <div className="relative pl-4 space-y-3 before:content-[''] before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-px before:bg-gradient-to-b before:from-pink-300 before:via-purple-200 before:to-transparent">
-            {logs.slice(0, 5).map((log) => {
-              const isApproved = log.action.toLowerCase().includes("approved");
-              const isRejected = log.action.toLowerCase().includes("rejected");
-              return (
-                <div key={log.id} className="relative group">
-                  <span
-                    className={`absolute -left-4 top-3.5 w-2.5 h-2.5 rounded-full ring-4 ring-white ${
-                      isApproved
-                        ? "bg-emerald-400"
-                        : isRejected
-                        ? "bg-rose-400"
-                        : "bg-pink-400"
-                    }`}
-                  />
-                  <div className="p-3 rounded-xl bg-white/90 hover:bg-white border border-purple-100/90 hover:border-pink-200 shadow-sm shadow-purple-100/30 transition">
-                    <p className="text-xs font-semibold text-slate-800 truncate">{log.action}</p>
-                    <div className="flex items-center justify-between text-[11px] mt-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-medium">
-                        {log.app}
-                      </span>
-                      <span className="text-slate-400 font-mono text-[10px]">{log.timestamp}</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </aside>
+        </aside>
+      )}
     </div>
   );
 }
