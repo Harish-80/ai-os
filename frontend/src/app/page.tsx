@@ -68,6 +68,14 @@ interface GitHubRepo {
   updated_at: string;
 }
 
+interface GitHubIssue {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  created_at: string;
+}
+
 const DEFAULT_WELCOME: Message = {
   role: "assistant",
   text: "Welcome back, Harish! I'm AI OS — your personal agentic workspace. Ask me to draft an email, schedule a meeting, or inspect a GitHub workflow, and I'll handle it with Human-in-the-Loop approvals.",
@@ -89,10 +97,14 @@ export default function AIOSPage() {
   const [syncInterval, setSyncInterval] = useState<number>(6000);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>("");
 
-  // Live GitHub Repos (Harish-80)
+  // Live GitHub Repos & Issues (Harish-80)
   const [githubRepos, setGithubRepos] = useState<GitHubRepo[]>([]);
   const [githubConnected, setGithubConnected] = useState<boolean>(false);
   const [githubLoading, setGithubLoading] = useState<boolean>(false);
+  const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
+  const [repoIssues, setRepoIssues] = useState<GitHubIssue[]>([]);
+  const [issuesLoading, setIssuesLoading] = useState<boolean>(false);
+  const [issuesError, setIssuesError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -166,6 +178,27 @@ export default function AIOSPage() {
       setGithubConnected(false);
     } finally {
       setGithubLoading(false);
+    }
+  };
+
+  const inspectRepoIssues = async (repoName: string) => {
+    setSelectedRepo(repoName);
+    setRepoIssues([]);
+    setIssuesError(null);
+    setIssuesLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/github/issues/${encodeURIComponent(repoName)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.error) {
+        setIssuesError(data.error);
+      } else {
+        setRepoIssues(data.issues || []);
+      }
+    } catch {
+      setIssuesError("Could not load issues. Backend running-ah nu check pannunga.");
+    } finally {
+      setIssuesLoading(false);
     }
   };
 
@@ -806,7 +839,7 @@ export default function AIOSPage() {
                       Harish-80 Repositories ({githubRepos.length})
                     </h3>
                     <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                      Sorted by most recently updated on GitHub
+                      Repo card click pannina keela open issues live-ah kaattum
                     </p>
                   </div>
                   <button
@@ -831,45 +864,165 @@ export default function AIOSPage() {
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {githubRepos.map((repo) => (
-                      <a
-                        key={repo.id}
-                        href={repo.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={`p-4 rounded-xl border transition flex flex-col justify-between gap-3 ${
-                          isDark
-                            ? "bg-[#12101A]/90 border-white/10 hover:border-pink-500/40"
-                            : "bg-white border-purple-100 hover:border-pink-300"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className={`text-sm font-semibold truncate ${isDark ? "text-white" : "text-slate-900"}`}>
-                              {repo.name}
-                            </span>
-                            <ExternalLink className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                    {githubRepos.map((repo) => {
+                      const isSelected = selectedRepo === repo.name;
+                      return (
+                        <div
+                          key={repo.id}
+                          onClick={() => inspectRepoIssues(repo.name)}
+                          className={`p-4 rounded-xl border transition flex flex-col justify-between gap-3 cursor-pointer ${
+                            isSelected
+                              ? isDark
+                                ? "bg-pink-500/10 border-pink-500/60"
+                                : "bg-pink-50/60 border-pink-400"
+                              : isDark
+                              ? "bg-[#12101A]/90 border-white/10 hover:border-pink-500/40"
+                              : "bg-white border-purple-100 hover:border-pink-300"
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`text-sm font-semibold truncate ${
+                                  isDark ? "text-white" : "text-slate-900"
+                                }`}
+                              >
+                                {repo.name}
+                              </span>
+                              <a
+                                href={repo.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title="Open on GitHub"
+                                className="text-pink-500 hover:text-purple-400 shrink-0"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                            <p
+                              className={`text-xs mt-1 line-clamp-2 ${
+                                isDark ? "text-slate-400" : "text-slate-600"
+                              }`}
+                            >
+                              {repo.description}
+                            </p>
                           </div>
-                          <p className={`text-xs mt-1 line-clamp-2 ${isDark ? "text-slate-400" : "text-slate-600"}`}>
-                            {repo.description}
-                          </p>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span className="flex items-center gap-3">
-                            <span>{repo.language}</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Star className="w-3 h-3 text-amber-400" />
-                              {repo.stars}
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span className="flex items-center gap-3">
+                              <span>{repo.language}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Star className="w-3 h-3 text-amber-400" />
+                                {repo.stars}
+                              </span>
+                              <span className={repo.open_issues > 0 ? "text-pink-400 font-medium" : ""}>
+                                {repo.open_issues} issues
+                              </span>
                             </span>
-                            <span>{repo.open_issues} issues</span>
-                          </span>
-                          <span className="font-mono">{repo.updated_at}</span>
+                            <span className="font-mono">{repo.updated_at}</span>
+                          </div>
                         </div>
-                      </a>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
+
+              {/* Open Issues Inspection Panel */}
+              {selectedRepo && (
+                <div
+                  className={`p-5 rounded-2xl border shadow-sm space-y-4 ${
+                    isDark ? "bg-[#161422]/90 border-pink-500/30" : "bg-white/90 border-pink-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className={`text-sm font-semibold ${isDark ? "text-white" : "text-slate-900"}`}>
+                        Open Issues — {selectedRepo}
+                      </h3>
+                      <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                        Pull requests backend-la automatic-ah filter aagidum
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => inspectRepoIssues(selectedRepo)}
+                        disabled={issuesLoading}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition disabled:opacity-50 ${
+                          isDark
+                            ? "bg-[#1E1B2E] hover:bg-pink-500/15 border-white/10 text-pink-200"
+                            : "bg-purple-50 hover:bg-pink-50 border-purple-200 text-purple-700"
+                        }`}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${issuesLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSelectedRepo(null);
+                          setRepoIssues([]);
+                          setIssuesError(null);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
+                          isDark
+                            ? "bg-white/5 hover:bg-white/10 border-white/10 text-slate-300"
+                            : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+
+                  {issuesLoading ? (
+                    <p className={`text-xs py-3 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                      {selectedRepo} open issues load aaguthu...
+                    </p>
+                  ) : issuesError ? (
+                    <p className="text-xs py-3 text-rose-400">{issuesError}</p>
+                  ) : repoIssues.length === 0 ? (
+                    <div
+                      className={`p-4 rounded-xl border text-xs ${
+                        isDark
+                          ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      }`}
+                    >
+                      {selectedRepo}-la open issues ethuvum illa.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {repoIssues.map((issue) => (
+                        <a
+                          key={issue.number}
+                          href={issue.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`p-3.5 rounded-xl border transition flex items-center justify-between gap-3 ${
+                            isDark
+                              ? "bg-[#12101A]/90 border-white/10 hover:border-pink-500/40"
+                              : "bg-white border-purple-100 hover:border-pink-300"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p
+                              className={`text-xs font-semibold truncate ${
+                                isDark ? "text-slate-100" : "text-slate-900"
+                              }`}
+                            >
+                              #{issue.number} — {issue.title}
+                            </p>
+                            <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                              Opened {issue.created_at} • {issue.state}
+                            </p>
+                          </div>
+                          <ExternalLink className="w-3.5 h-3.5 text-pink-500 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -957,7 +1110,7 @@ export default function AIOSPage() {
                     isDark ? "text-pink-300" : "text-purple-800"
                   }`}
                 >
-                  Appearance &amp; Layout
+                  Appearance & Layout
                 </h3>
 
                 {/* Theme Selector */}
@@ -1079,7 +1232,7 @@ export default function AIOSPage() {
                     isDark ? "text-pink-300" : "text-purple-800"
                   }`}
                 >
-                  Engine &amp; Synchronization
+                  Engine & Synchronization
                 </h3>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
