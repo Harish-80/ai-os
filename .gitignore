@@ -12,3 +12,5 @@ frontend/.env.local
 # OS / Editor
 .DS_Store
 .vscode/
+__pycache__/
+*.pyc
