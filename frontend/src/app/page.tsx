@@ -106,6 +106,11 @@ export default function AIOSPage() {
   const [issuesLoading, setIssuesLoading] = useState<boolean>(false);
   const [issuesError, setIssuesError] = useState<string | null>(null);
 
+  // HITL GitHub Issue Proposal State
+  const [newIssueTitle, setNewIssueTitle] = useState<string>("");
+  const [newIssueBody, setNewIssueBody] = useState<string>("");
+  const [proposingIssue, setProposingIssue] = useState<boolean>(false);
+
   const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
@@ -196,9 +201,35 @@ export default function AIOSPage() {
         setRepoIssues(data.issues || []);
       }
     } catch {
-      setIssuesError("Could not load issues. Backend running-ah nu check pannunga.");
+      setIssuesError("Could not load issues. Please check if the backend server is running.");
     } finally {
       setIssuesLoading(false);
+    }
+  };
+
+  const proposeGitHubIssue = async () => {
+    if (!selectedRepo || !newIssueTitle.trim()) return;
+    setProposingIssue(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/github/issues/propose`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repo_name: selectedRepo,
+          title: newIssueTitle.trim(),
+          body:
+            newIssueBody.trim() ||
+            `Proposed via AI OS Integrations panel for ${selectedRepo}`,
+        }),
+      });
+      if (res.ok) {
+        setNewIssueTitle("");
+        setNewIssueBody("");
+        await fetchData();
+        setActiveTab("approvals");
+      }
+    } finally {
+      setProposingIssue(false);
     }
   };
 
@@ -839,7 +870,7 @@ export default function AIOSPage() {
                       Harish-80 Repositories ({githubRepos.length})
                     </h3>
                     <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                      Repo card click pannina keela open issues live-ah kaattum
+                      Click a repository card to view its live open issues below
                     </p>
                   </div>
                   <button
@@ -941,7 +972,7 @@ export default function AIOSPage() {
                         Open Issues — {selectedRepo}
                       </h3>
                       <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                        Pull requests backend-la automatic-ah filter aagidum
+                        Pull requests are automatically filtered out by the backend
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -962,6 +993,8 @@ export default function AIOSPage() {
                           setSelectedRepo(null);
                           setRepoIssues([]);
                           setIssuesError(null);
+                          setNewIssueTitle("");
+                          setNewIssueBody("");
                         }}
                         className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
                           isDark
@@ -974,9 +1007,46 @@ export default function AIOSPage() {
                     </div>
                   </div>
 
+                  {/* Propose New Issue (HITL) */}
+                  <div className="space-y-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={newIssueTitle}
+                        onChange={(e) => setNewIssueTitle(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && proposeGitHubIssue()}
+                        placeholder={`New issue title for ${selectedRepo}...`}
+                        className={`flex-1 px-3 py-2 rounded-xl border text-xs focus:outline-none ${
+                          isDark
+                            ? "bg-[#12101A] border-white/10 text-slate-100 placeholder-slate-500"
+                            : "bg-white border-purple-200 text-slate-800 placeholder-slate-400"
+                        }`}
+                      />
+                      <button
+                        onClick={proposeGitHubIssue}
+                        disabled={!newIssueTitle.trim() || proposingIssue}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 hover:from-pink-600 hover:to-purple-700 text-white text-xs font-semibold transition disabled:opacity-50 shrink-0"
+                      >
+                        {proposingIssue ? "Sending..." : "Propose Issue (HITL)"}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={newIssueBody}
+                      onChange={(e) => setNewIssueBody(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && proposeGitHubIssue()}
+                      placeholder="Optional description..."
+                      className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
+                        isDark
+                          ? "bg-[#12101A] border-white/10 text-slate-100 placeholder-slate-500"
+                          : "bg-white border-purple-200 text-slate-800 placeholder-slate-400"
+                      }`}
+                    />
+                  </div>
+
                   {issuesLoading ? (
                     <p className={`text-xs py-3 ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                      {selectedRepo} open issues load aaguthu...
+                      Loading open issues for {selectedRepo}...
                     </p>
                   ) : issuesError ? (
                     <p className="text-xs py-3 text-rose-400">{issuesError}</p>
@@ -988,7 +1058,7 @@ export default function AIOSPage() {
                           : "bg-emerald-50 border-emerald-200 text-emerald-700"
                       }`}
                     >
-                      {selectedRepo}-la open issues ethuvum illa.
+                      No open issues in {selectedRepo}
                     </div>
                   ) : (
                     <div className="space-y-2.5">

@@ -11,8 +11,9 @@ def _headers() -> dict:
         "Accept": "application/vnd.github+json",
         "User-Agent": "AI-OS-Agent",
     }
-    if GITHUB_TOKEN:
-        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    token = GITHUB_TOKEN or os.getenv("GITHUB_TOKEN", "")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
@@ -64,3 +65,25 @@ def fetch_repo_issues(repo_name: str, limit: int = 10) -> dict:
             return {"repo": repo_name, "issues": issues}
     except Exception as e:
         return {"repo": repo_name, "issues": [], "error": str(e)}
+
+
+def create_github_issue(repo_name: str, title: str, body: str = "") -> dict:
+    token = GITHUB_TOKEN or os.getenv("GITHUB_TOKEN", "")
+    if not token:
+        return {"ok": False, "error": "GITHUB_TOKEN missing in environment"}
+
+    url = f"{GITHUB_API}/repos/{GITHUB_USERNAME}/{repo_name}/issues"
+    payload = {"title": title, "body": body}
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            res = client.post(url, headers=_headers(), json=payload)
+            res.raise_for_status()
+            data = res.json()
+            return {
+                "ok": True,
+                "number": data.get("number"),
+                "title": data.get("title"),
+                "url": data.get("html_url"),
+            }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}

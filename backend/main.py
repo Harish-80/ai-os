@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from google import genai
 
 from database import SessionLocal, Approval, AuditLog, ChatMessage, init_db
-from github_service import fetch_github_repos, fetch_repo_issues
+from github_service import fetch_github_repos, fetch_repo_issues, create_github_issue
 
 load_dotenv()
 init_db()
@@ -78,6 +78,12 @@ class ChatRequest(BaseModel):
     message: str
 
 
+class GitHubIssueProposal(BaseModel):
+    repo_name: str
+    title: str
+    body: str = ""
+
+
 def has_keyword(text: str, keywords: list[str]) -> bool:
     return any(re.search(rf"\b{re.escape(k)}\b", text) for k in keywords)
 
@@ -91,6 +97,32 @@ def detect_hitl_action(user_msg: str):
     if has_keyword(lower, ["create issue", "open issue", "create pr", "open pr", "merge pr", "delete repo", "push to github"]):
         return ("GitHub", "GitHub Workflow Action", user_msg)
     return None
+
+
+def _execute_github_issue_if_applicable(approval: Approval, db: Session, timestamp: str):
+    if approval.app == "GitHub" and approval.title.startswith("Create Issue on "):
+        rest = approval.title.replace("Create Issue on ", "", 1)
+        if ": " in rest:
+            repo_name, issue_title = rest.split(": ", 1)
+            result = create_github_issue(
+                repo_name.strip(),
+                issue_title.strip(),
+                approval.description or "",
+            )
+            log_action = (
+                f"Executed GitHub Issue #{result['number']} on {repo_name.strip()}"
+                if result.get("ok")
+                else f"GitHub Issue failed: {result.get('error')}"
+            )
+            db.add(
+                AuditLog(
+                    action=log_action,
+                    app="GitHub",
+                    status="Executed" if result.get("ok") else "Failed",
+                    timestamp=timestamp,
+                )
+            )
+            db.commit()
 
 
 @app.get("/")
@@ -111,6 +143,32 @@ def get_github_repos():
 @app.get("/api/github/issues/{repo_name}")
 def get_github_issues(repo_name: str):
     return fetch_repo_issues(repo_name=repo_name)
+
+
+@app.post("/api/github/issues/propose")
+def propose_github_issue(req: GitHubIssueProposal, db: Session = Depends(get_db)):
+    now_str = datetime.now().strftime("%I:%M %p")
+    approval = Approval(
+        app="GitHub",
+        title=f"Create Issue on {req.repo_name}: {req.title}",
+        description=req.body or f"Create open issue '{req.title}' in Harish-80/{req.repo_name}",
+        status="Pending",
+        timestamp=now_str,
+    )
+    db.add(approval)
+    db.commit()
+    db.refresh(approval)
+
+    db.add(
+        AuditLog(
+            action=f"Proposed GitHub Issue: {req.repo_name} — {req.title}",
+            app="GitHub",
+            status="Pending",
+            timestamp=now_str,
+        )
+    )
+    db.commit()
+    return {"ok": True, "approval_id": approval.id}
 
 
 @app.get("/api/chat/history")
@@ -169,6 +227,8 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
                 timestamp=now_str,
             )
         )
+        db.commit()
+        _execute_github_issue_if_applicable(latest_pending, db, now_str)
         reply_text = (
             f"Approved! '{latest_pending.title}' ({latest_pending.app}) has been confirmed "
             f"and recorded in your Audit Log."
@@ -197,7 +257,6 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
         db.refresh(latest_pending)
         return {"reply": reply_text, "approval": latest_pending}
 
-    # Inject live GitHub repos context if user asks about repos/GitHub
     github_context = ""
     if has_keyword(user_msg.lower(), ["github", "repo", "repos", "repositories", "issues"]):
         gh = fetch_github_repos(limit=8)
@@ -280,16 +339,21 @@ def decide_approval(approval_id: int, decision: str, db: Session = Depends(get_d
     if not item:
         raise HTTPException(status_code=404, detail="Approval not found")
 
+    now_str = datetime.now().strftime("%I:%M %p")
     item.status = "Approved" if decision == "approve" else "Rejected"
     db.add(
         AuditLog(
             action=f"{item.status}: {item.title}",
             app=item.app,
             status=item.status,
-            timestamp=datetime.now().strftime("%I:%M %p"),
+            timestamp=now_str,
         )
     )
     db.commit()
+
+    if decision == "approve":
+        _execute_github_issue_if_applicable(item, db, now_str)
+
     db.refresh(item)
     return {"approval": item}
 
